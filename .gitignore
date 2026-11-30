@@ -1,0 +1,4 @@
+/target/
+/GhostCharge.exe
+*.pdb
+*.ilk
