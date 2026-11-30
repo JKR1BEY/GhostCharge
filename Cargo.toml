@@ -1,6 +1,6 @@
 [package]
 name = "GhostCharge"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "GhostCharge - lightweight, tray-first wireless device battery monitor for Windows"
 license = "MIT OR Apache-2.0"
@@ -18,6 +18,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",
+    "Win32_UI_HiDpi",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_NetworkManagement",

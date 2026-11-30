@@ -1,10 +1,12 @@
-# GhostCharge v0.0.1
+# GhostCharge v0.0.2
 
 A lightweight, **tray-first** battery monitor for wireless peripherals on Windows. It is inspired by
 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor) but deliberately has **no
 taskbar strip**: one quiet tray icon, a click-to-open battery list, and a right-click menu.
 
 - Single system-tray icon (native `Shell_NotifyIcon`), no inline taskbar widget.
+- Razer diagnostics: every VID/PID interface and raw Razer response is written to
+  `%TEMP%\ghostcharge_debug.log`.
 - Left-click opens a dark owner-drawn popup with a permanent **Devices** section (header shows
   `GhostCharge v0.0.1`): battery %, charging, low-battery warning (≤ 15% by default), asleep/off
   state, and connection type (BT / 2.4G / USB / HID / XBOX). When nothing is detected it shows a

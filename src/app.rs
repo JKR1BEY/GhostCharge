@@ -128,10 +128,7 @@ impl App {
         if msg == WM_LBUTTON_UP {
             let devices = self.snapshot();
             let low = self.settings().low_pct;
-            let open_menu = popup::show(self.hwnd, &self.tray, &devices, low);
-            if open_menu {
-                self.context_menu();
-            }
+            popup::show(self.hwnd, &self.tray, &devices, low);
         } else if msg == WM_RBUTTON_UP {
             self.context_menu();
         }

@@ -15,6 +15,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP,
 };
@@ -22,6 +23,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use app::{wndproc, App};
 
 fn main() {
+    // Per-monitor DPI awareness keeps tray coordinates and menu placement on the same monitor.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     // Hidden helper mode used by the silent self-updater. It never creates a console.
     if updater::try_apply_update_from_args() {
         return;
