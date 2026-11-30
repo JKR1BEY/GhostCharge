@@ -10,12 +10,20 @@ use std::io::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::core::HSTRING;
-use windows::Win32::Devices::HumanInterfaceDevice::{HidD_GetFeature, HidD_SetFeature};
+use windows::Win32::Devices::HumanInterfaceDevice::{HidD_GetFeature, HidD_GetInputReport, HidD_SetFeature, HidD_SetOutputReport};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 
+use std::sync::Mutex;
+
 use super::hid::HidColl;
 use super::{Collector, Connection, DeviceKind, DeviceView};
+
+static HINT: Mutex<String> = Mutex::new(String::new());
+
+pub fn last_hint() -> String {
+    HINT.lock().map(|g| g.clone()).unwrap_or_default()
+}
 
 const VID_RAZER: u16 = 0x1532;
 const CLASS_BATTERY: u8 = 0x07;
@@ -82,7 +90,10 @@ fn hex(bytes: &[u8]) -> String {
 fn query(c: &HidColl, command: u8, tx: u8) -> Option<(u8, Vec<u8>)> {
     let (request, has_report_id) = build_report(c, command, tx);
     let len = request.len();
-    let h = open(&c.path)?;
+    let Some(h) = open(&c.path) else {
+        debug_log(&format!("  open failed err={}", unsafe { windows::Win32::Foundation::GetLastError().0 }));
+        return None;
+    };
     let mut result = None;
     for attempt in 1..=3 {
         let mut req = request.clone();
@@ -108,6 +119,60 @@ fn query(c: &HidColl, command: u8, tx: u8) -> Option<(u8, Vec<u8>)> {
             if value != 0 {
                 result = Some((value, response));
                 break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(h) };
+    result
+}
+
+/// Output (interrupt) report path used by some dongles/mice that do not answer feature reports.
+fn query_output(c: &HidColl, command: u8, tx: u8, report_id: u8) -> Option<(u8, Vec<u8>)> {
+    let len = c.out_len.max(90) as usize;
+    if len < 90 {
+        return None;
+    }
+    let Some(h) = open(&c.path) else {
+        debug_log(&format!("  output open failed err={}", unsafe { windows::Win32::Foundation::GetLastError().0 }));
+        return None;
+    };
+    let has_report_id = len >= 91;
+    let prefix = usize::from(has_report_id);
+    let mut request = vec![0u8; len];
+    if has_report_id {
+        request[0] = report_id;
+    }
+    request[prefix] = tx;
+    request[prefix + 1] = CLASS_BATTERY;
+    request[prefix + 2] = command;
+    request[prefix + 3] = DATA_SIZE;
+    let ci = checksum_index(len, has_report_id);
+    let checksum = request[prefix..ci].iter().fold(0u8, |a, b| a ^ b);
+    request[ci] = checksum;
+
+    let mut result = None;
+    for attempt in 1..=3 {
+        let sent = unsafe { HidD_SetOutputReport(h, request.as_ptr() as *const c_void, len as u32) };
+        if !sent {
+            debug_log(&format!("  set_output failed cmd={command:02X} tx={tx:02X} rid={report_id:02X} try={attempt} err={}", unsafe { windows::Win32::Foundation::GetLastError().0 }));
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        let mut response = vec![0u8; len];
+        let got = unsafe { HidD_GetInputReport(h, response.as_mut_ptr() as *mut c_void, len as u32) };
+        if !got {
+            debug_log(&format!("  get_input failed cmd={command:02X} tx={tx:02X} rid={report_id:02X} try={attempt} err={}", unsafe { windows::Win32::Foundation::GetLastError().0 }));
+            continue;
+        }
+        debug_log(&format!("  OUTRESP cmd={command:02X} tx={tx:02X} rid={report_id:02X} try={attempt} bytes={}", hex(&response)));
+        let status_ok = response.get(1).copied() == Some(0x02) || response.get(2).copied() == Some(0x02);
+        let value_at = if has_report_id { 9 } else { 8 };
+        if status_ok {
+            if let Some(&value) = response.get(value_at) {
+                if value != 0 {
+                    result = Some((value, response));
+                    break;
+                }
             }
         }
     }
@@ -142,6 +207,18 @@ fn connection(c: &HidColl) -> Connection {
 pub fn poll(ctx: &mut Collector, colls: &[HidColl]) {
     let mut added: HashSet<(u16, u16)> = HashSet::new();
     let interfaces: Vec<&HidColl> = colls.iter().filter(|c| c.vid == VID_RAZER).collect();
+    let hint = if interfaces.is_empty() {
+        "Razer HID: none".to_string()
+    } else {
+        interfaces
+            .iter()
+            .map(|c| format!("1532:{:04X}", c.pid))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Ok(mut g) = HINT.lock() {
+        *g = hint;
+    }
     if interfaces.is_empty() {
         return;
     }
@@ -155,11 +232,17 @@ pub fn poll(ctx: &mut Collector, colls: &[HidColl]) {
             debug_log("  skipped: feature report too short");
             continue;
         }
-        // Try every transaction id; never stop after the first interface of a PID.
-        for tx in TX_IDS {
-            let Some((raw, _)) = query(c, CMD_LEVEL, tx) else { continue };
+        // Try every transaction id and both report ids; never stop after the first interface of a PID.
+        'txloop: for tx in TX_IDS {
+            let found = query(c, CMD_LEVEL, tx)
+                .or_else(|| query_output(c, CMD_LEVEL, tx, 0x00))
+                .or_else(|| query_output(c, CMD_LEVEL, tx, 0x02));
+            let Some((raw, _)) = found else { continue };
             let percent = (raw as i32 * 100 / 255).clamp(0, 100);
-            let charging = query(c, CMD_CHARGING, tx).is_some_and(|(v, _)| v != 0);
+            let charging = query(c, CMD_CHARGING, tx)
+                .or_else(|| query_output(c, CMD_CHARGING, tx, 0x00))
+                .or_else(|| query_output(c, CMD_CHARGING, tx, 0x02))
+                .is_some_and(|(v, _)| v != 0);
             debug_log(&format!("  BATTERY pid={:04X} tx={:02X} raw={} pct={} charging={}", c.pid, tx, raw, percent, charging));
             if added.insert((c.vid, c.pid)) {
                 let mut name = name_for_pid(c.pid).to_string();
@@ -175,7 +258,7 @@ pub fn poll(ctx: &mut Collector, colls: &[HidColl]) {
                 d.full = charging && percent >= 100;
                 ctx.add(d, Some((c.vid, c.pid)));
             }
-            break;
+            break 'txloop;
         }
     }
 }

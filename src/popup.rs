@@ -2,6 +2,9 @@
 //! no animation, no hidden overlay windows. Ultra-compact: version header + device rows only.
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::fs;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
@@ -18,16 +21,32 @@ use crate::devices::DeviceView;
 use crate::tray::Tray;
 use crate::util::wide;
 
-const ROW_H: f32 = 38.0;
-const HEADER_H: f32 = 26.0;
+const ROW_H: f32 = 40.0;
+const HEADER_H: f32 = 28.0;
 const STATUS_H: f32 = 38.0;
+const LOG_BTN_H: f32 = 30.0;
 const MENU_W: f32 = 320.0;
 const HEADER_DATA: usize = usize::MAX - 1;
 const STATUS_DATA: usize = usize::MAX - 2;
+const OPEN_LOG_DATA: usize = usize::MAX - 3;
 
 thread_local! {
     static ROWS: RefCell<Vec<DeviceView>> = const { RefCell::new(Vec::new()) };
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+pub static REFRESH_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn take_refresh_requested() -> bool {
+    REFRESH_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
+fn open_debug_log() {
+    let path = std::env::temp_dir().join("ghostcharge_debug.log");
+    if !path.exists() {
+        let _ = fs::write(&path, "");
+    }
+    let _ = Command::new("notepad.exe").arg(&path).spawn();
 }
 
 fn scaled(v: f32) -> u32 {
@@ -44,6 +63,7 @@ pub fn measure(lparam: isize) {
         m.itemHeight = match m.itemData {
             HEADER_DATA => scaled(HEADER_H),
             STATUS_DATA => scaled(STATUS_H),
+            OPEN_LOG_DATA => scaled(LOG_BTN_H),
             _ => scaled(ROW_H),
         };
     }
@@ -71,6 +91,25 @@ pub fn draw(lparam: isize, low_pct: i32) {
             r.left += (12.0 * s) as i32;
             let mut text = wide(concat!("GhostCharge v", env!("CARGO_PKG_VERSION")));
             let _ = DrawTextW(hdc, &mut text, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // Refresh glyph on the right acts as a crisp manual refresh button.
+            let _ = SetTextColor(hdc, COLORREF(0x00D8_D8D8));
+            let mut rr = d.rcItem;
+            rr.right -= (12.0 * s) as i32;
+            let mut glyph = wide("↻");
+            let _ = DrawTextW(hdc, &mut glyph, &mut rr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            let _ = SelectObject(hdc, old);
+            let _ = DeleteObject(font.into());
+            return;
+        }
+
+        if d.itemData == OPEN_LOG_DATA {
+            let font = font(11, false);
+            let old = SelectObject(hdc, font.into());
+            let _ = SetTextColor(hdc, COLORREF(0x009A_9A9A));
+            let mut r = d.rcItem;
+            r.left += (12.0 * s) as i32;
+            let mut text = wide("Open debug log");
+            let _ = DrawTextW(hdc, &mut text, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             let _ = SelectObject(hdc, old);
             let _ = DeleteObject(font.into());
             return;
@@ -84,6 +123,15 @@ pub fn draw(lparam: isize, low_pct: i32) {
             r.left += (12.0 * s) as i32;
             let mut text = wide("No wireless devices detected");
             let _ = DrawTextW(hdc, &mut text, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            let hint = crate::devices::razer_hint();
+            if !hint.is_empty() && hint != "Razer HID: none" {
+                let _ = SetTextColor(hdc, COLORREF(0x0070_7070));
+                let mut r2 = d.rcItem;
+                r2.left += (12.0 * s) as i32;
+                r2.top += (16.0 * s) as i32;
+                let mut h = wide(&format!("Razer HID: {hint}"));
+                let _ = DrawTextW(hdc, &mut h, &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
             let _ = SelectObject(hdc, old);
             let _ = DeleteObject(font.into());
             return;
@@ -203,13 +251,15 @@ pub fn show(hwnd: HWND, tray: &Tray, devices: &[DeviceView], low_pct: i32) {
     ROWS.with(|r| *r.borrow_mut() = devices.to_vec());
     unsafe {
         let menu = CreatePopupMenu().unwrap_or_default();
-        let header = owner_item(1998, HEADER_DATA, true);
+        let header = owner_item(1998, HEADER_DATA, false);
         let _ = InsertMenuItemW(menu, 0, true, &header);
 
         let body_height = if devices.is_empty() {
             let status = owner_item(1997, STATUS_DATA, true);
             let _ = InsertMenuItemW(menu, 1, true, &status);
-            scaled(STATUS_H)
+            let log_btn = owner_item(1996, OPEN_LOG_DATA, false);
+            let _ = InsertMenuItemW(menu, 2, true, &log_btn);
+            scaled(STATUS_H) + scaled(LOG_BTN_H)
         } else {
             for (i, _) in devices.iter().enumerate() {
                 let item = owner_item(2000 + i as u32, i, false);
@@ -222,8 +272,13 @@ pub fn show(hwnd: HWND, tray: &Tray, devices: &[DeviceView], low_pct: i32) {
         let (x, y) = place(tray, height);
         let _ = low_pct; // consumed during WM_DRAWITEM
         let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenuEx(menu, (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY).0, x, y, hwnd, None);
+        let picked = TrackPopupMenuEx(menu, (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY).0, x, y, hwnd, None);
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(hwnd), WM_NULL, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0));
+        match picked.0 as u32 {
+            1998 => REFRESH_REQUESTED.store(true, Ordering::SeqCst),
+            1996 => open_debug_log(),
+            _ => {}
+        }
     }
 }

@@ -129,6 +129,9 @@ impl App {
             let devices = self.snapshot();
             let low = self.settings().low_pct;
             popup::show(self.hwnd, &self.tray, &devices, low);
+            if popup::take_refresh_requested() {
+                self.monitor.refresh();
+            }
         } else if msg == WM_RBUTTON_UP {
             self.context_menu();
         }

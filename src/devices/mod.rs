@@ -5,6 +5,10 @@ pub mod logitech;
 pub mod razer;
 pub mod xinput;
 
+pub fn razer_hint() -> String {
+    razer::last_hint()
+}
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};

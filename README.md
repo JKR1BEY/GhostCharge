@@ -1,4 +1,4 @@
-# GhostCharge v0.0.2
+# GhostCharge v0.0.3
 
 A lightweight, **tray-first** battery monitor for wireless peripherals on Windows. It is inspired by
 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor) but deliberately has **no
