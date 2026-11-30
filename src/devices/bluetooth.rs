@@ -181,6 +181,7 @@ pub fn poll(ctx: &mut Collector, _colls: &[super::hid::HidColl]) {
                 continue;
             }
             let connected = node.boolean(&IS_CONNECTED).unwrap_or(true);
+            crate::devices::razer::debug_log(&format!("BTBATT inst={} pct={} connected={}", node.instance, pct, connected));
             let name = node.string(&DEVPKEY_Device_FriendlyName)
                 .or_else(|| node.string(&DEVPKEY_Device_DeviceDesc))
                 .unwrap_or_else(|| node.instance.clone());

@@ -15,6 +15,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use super::{Collector, Connection, DeviceKind, DeviceView};
+use crate::devices::razer;
 use crate::util::{clamp100, guess_kind, hex4, hid_string};
 
 #[derive(Clone, Debug, Default)]
@@ -202,7 +203,12 @@ pub fn poll(ctx: &mut Collector, colls: &[HidColl]) {
         if digitizers.contains(&(c.vid, c.pid)) || (c.n_feature_value_caps == 0 && c.n_input_value_caps == 0) {
             continue;
         }
-        let Some(pct) = read_battery(c) else { continue };
+        let pct = read_battery(c);
+        razer::debug_log(&format!(
+            "HIDBATT try vid={:04X} pid={:04X} page={:04X} usage={:04X} -> {:?}",
+            c.vid, c.pid, c.usage_page, c.usage_id, pct
+        ));
+        let Some(pct) = pct else { continue };
         let mut name = hid_string(&c.path, false);
         if name.is_empty() {
             name = "Wireless device".into();
